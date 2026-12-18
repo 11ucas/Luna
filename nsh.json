@@ -22,7 +22,7 @@
   },
   "capabilities": {
     "network": {
-      "hosts": ["*.supabase.co", "accounts.google.com", "api.github.com"]
+      "hosts": ["luna.mysonar.app", "*.workers.dev"]
     },
     "notifications": true,
     "clipboard": true,

@@ -13,8 +13,8 @@ import {
   realtimeStatus,
   refreshInbox,
   setFilter,
+  setNav,
   simulateIncoming,
-  startBindGoogle,
   type FilterKey,
 } from "../store";
 import { PageHeader } from "../components/PageHeader";
@@ -71,13 +71,13 @@ function EmptyInbox() {
         <Text class="text-sm text-muted-foreground text-center leading-relaxed">
           {bound()
             ? "新的验证码和验证链接会自动出现在这里。"
-            : "绑定 Google 邮箱后，Luna 会自动识别新邮件里的验证码和验证链接，并在这里展示。"}
+            : "绑定 Gmail 或生成转发地址后，Luna 会自动识别新邮件里的验证码和验证链接，并在这里展示。"}
         </Text>
       </View>
       <If when={!bound()}>
-        <Button variant="brand" size="md" onPress={() => startBindGoogle()} testID="empty-bind-google">
+        <Button variant="brand" size="md" onPress={() => setNav("accounts")} testID="empty-bind-mailbox">
           <Icon name="mail-plus" size={16} class="tint-brand-foreground" />
-          <Text class="text-sm font-medium text-brand-foreground">绑定 Google 邮箱</Text>
+          <Text class="text-sm font-medium text-brand-foreground">去绑定邮箱</Text>
         </Button>
       </If>
       <If when={bound() && isDemo}>
@@ -131,7 +131,7 @@ export function InboxPage() {
 
   return (
     <View class="flex-1 min-w-0 bg-background">
-      <PageHeader title="收件箱" description="来自 Gmail 的验证码与验证链接，点一下即可复制。">
+      <PageHeader title="收件箱" description="来自已绑定邮箱的验证码与验证链接，点一下即可复制。">
         <If when={isDemo}>
           <If
             when={isDesktop}

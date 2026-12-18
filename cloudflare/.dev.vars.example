@@ -1,0 +1,10 @@
+# Copy to .dev.vars for local development only (never commit).
+ENVIRONMENT=development
+# When 1, /api/auth/request-code returns the 6-digit code as devCode and skips sending mail.
+DEV_OTP_MODE=1
+TOKEN_ENCRYPTION_KEY=<openssl rand -base64 32>
+OTP_SECRET=<openssl rand -hex 32>
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GMAIL_PUBSUB_SECRET=
+# GMAIL_PUBSUB_TOPIC=projects/<gcp-project>/topics/luna-gmail

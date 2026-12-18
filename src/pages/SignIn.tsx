@@ -1,15 +1,15 @@
 import { Scroll, Text, View } from "nsh";
-import { cancelSignIn, isDemo, session, signInWithGitHub } from "../store";
+import { cancelSignIn, isDemo, session, startGoogleSignIn } from "../store";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Spinner } from "../ui/Surface";
 import { Logo } from "../components/Logo";
 
-function GitHubButton() {
+function GoogleButton() {
   return (
-    <Button variant="primary" size="lg" class="w-full" onPress={() => signInWithGitHub()} testID="sign-in-github">
-      <Icon name="github" size={17} class="tint-primary-foreground" />
-      <Text class="text-sm font-semibold text-primary-foreground">使用 GitHub 继续</Text>
+    <Button variant="primary" size="lg" class="w-full" onPress={() => startGoogleSignIn()} testID="sign-in-google">
+      <Icon name="google" size={17} class="tint-primary-foreground" />
+      <Text class="text-sm font-semibold text-primary-foreground">使用 Google 继续</Text>
     </Button>
   );
 }
@@ -19,10 +19,10 @@ function Waiting() {
     <View class="gap-3">
       <Button variant="primary" size="lg" class="w-full" disabled busy testID="sign-in-waiting">
         <Spinner size={16} class="tint-primary-foreground" />
-        <Text class="text-sm font-semibold text-primary-foreground">正在等待 GitHub 授权…</Text>
+        <Text class="text-sm font-semibold text-primary-foreground">正在等待 Google 授权…</Text>
       </Button>
       <Text class="text-xs text-muted-foreground text-center leading-relaxed">
-        请在浏览器中完成 GitHub 授权，完成后会自动返回 Luna。
+        请在浏览器中完成 Google 登录，完成后会自动返回 Luna。
       </Text>
       <Button variant="ghost" size="sm" class="w-full" onPress={() => cancelSignIn()} testID="sign-in-cancel">
         <Text class="text-[13px] font-medium text-muted-foreground">取消</Text>
@@ -31,7 +31,7 @@ function Waiting() {
   );
 }
 
-/** The signed-out screen: GitHub OAuth sign-in. */
+/** The signed-out screen: Google OAuth login / registration. */
 export function SignInPage() {
   const status = () => session().status;
   const error = () => session().error;
@@ -46,15 +46,15 @@ export function SignInPage() {
           <View class="items-center gap-3.5">
             <Logo size="lg" withText={false} />
             <View class="items-center gap-1.5">
-              <Text class="text-2xl font-semibold tracking-tight text-foreground">登录 Luna</Text>
+              <Text class="text-2xl font-semibold tracking-tight text-foreground">登录或注册 Luna</Text>
               <Text class="text-sm text-muted-foreground text-center leading-relaxed">
-                验证码，一闪即达。登录后，在所有设备上同步你的验证码与验证链接。
+                使用 Google 账号登录，首次登录自动创建账号。登录后，在所有设备上同步你的验证码与验证链接。
               </Text>
             </View>
           </View>
 
           <View class="w-full rounded-xl border border-border bg-card p-6 gap-4 shadow-sm">
-            <If when={status() === "signingIn"} else={<GitHubButton />}>
+            <If when={status() === "signingIn"} else={<GoogleButton />}>
               <Waiting />
             </If>
             <If when={error()}>
@@ -67,7 +67,7 @@ export function SignInPage() {
             </If>
             <View class="flex-row items-center justify-center gap-2">
               <Icon name="shield-check" size={14} class="tint-muted-foreground" />
-              <Text class="text-xs text-muted-foreground">通过 GitHub OAuth 安全登录，无需密码</Text>
+              <Text class="text-xs text-muted-foreground">通过 Google OAuth 安全登录，无需密码</Text>
             </View>
           </View>
 
@@ -75,7 +75,7 @@ export function SignInPage() {
             <View class="w-full flex-row items-start gap-2 rounded-lg border border-dashed border-border px-3.5 py-3">
               <Icon name="sparkles" size={14} class="tint-muted-foreground" />
               <Text class="flex-1 text-xs text-muted-foreground leading-relaxed">
-                演示模式：未配置 Supabase，登录与邮箱绑定将在本地模拟，方便体验全部功能。
+                演示模式：未连接 Luna Cloudflare 服务，登录与邮箱绑定均在本地模拟。
               </Text>
             </View>
           </If>

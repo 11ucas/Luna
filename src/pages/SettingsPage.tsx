@@ -12,6 +12,7 @@ import {
   setSetting,
   settings,
   signOut,
+  signOutEverywhere,
 } from "../store";
 import { PageHeader } from "../components/PageHeader";
 import { Avatar } from "../ui/Avatar";
@@ -147,10 +148,10 @@ export function SettingsPage() {
               <SettingRow
                 icon={isDemo ? "sparkles" : "shield-check"}
                 title="运行模式"
-                description={isDemo ? "未配置 Supabase，数据与授权均在本地模拟。" : "已连接 Supabase，登录与同步走真实后端。"}
+                description={isDemo ? "未连接 Luna Cloudflare 服务，数据与授权均在本地模拟。" : "已连接 Cloudflare Workers，登录、邮箱绑定与多端同步走真实后端。"}
                 isLast={false}
               >
-                <Badge variant={isDemo ? "brand" : "success"}>{isDemo ? "演示模式" : "Supabase"}</Badge>
+                <Badge variant={isDemo ? "brand" : "success"}>{isDemo ? "演示模式" : "Cloudflare"}</Badge>
               </SettingRow>
               <SettingRow icon="info" title="版本" description={`Luna ${APP_VERSION}（构建 ${APP_BUILD}）`}>
                 <Badge variant="muted">v{APP_VERSION}</Badge>
@@ -166,18 +167,25 @@ export function SettingsPage() {
                 <Avatar name={user()?.name ?? "?"} size="lg" tone="brand" />
                 <View class="flex-1 min-w-0 gap-0.5">
                   <Text class="text-sm font-semibold text-foreground truncate">{user()?.name ?? ""}</Text>
-                  <Text class="text-[13px] text-muted-foreground truncate">@{user()?.login ?? ""}</Text>
-                  <Text class="text-xs text-muted-foreground truncate">{user()?.email ?? "未提供公开邮箱"}</Text>
+                  <Text class="text-[13px] text-muted-foreground truncate">{user()?.email ?? "未提供邮箱"}</Text>
                 </View>
-                <Badge variant="outline">GitHub</Badge>
+                <Badge variant="outline">邮箱登录</Badge>
               </View>
               <Separator />
-              <View class="flex-row items-center justify-between gap-3">
-                <Text class="text-[13px] text-muted-foreground">退出后，本机的验证码记录与通知都会一并清除。</Text>
-                <Button variant="outline" size="sm" onPress={() => signOut()} testID="sign-out">
-                  <Icon name="log-out" size={14} class="tint-current" />
-                  <Text class="text-[13px] font-medium text-inherit">退出登录</Text>
-                </Button>
+              <View class="gap-2.5">
+                <Text class="text-[13px] text-muted-foreground leading-relaxed">
+                  退出当前设备会清除本机的验证码记录与通知；其他设备登录同一账号仍可看到已绑定的邮箱，无需重新关联。
+                </Text>
+                <View class="flex-row items-center justify-between gap-2">
+                  <Button variant="ghost" size="sm" onPress={() => signOutEverywhere()} testID="sign-out-all">
+                    <Icon name="shield-check" size={14} class="tint-current" />
+                    <Text class="text-[13px] font-medium text-inherit">退出所有设备</Text>
+                  </Button>
+                  <Button variant="outline" size="sm" onPress={() => signOut()} testID="sign-out">
+                    <Icon name="log-out" size={14} class="tint-current" />
+                    <Text class="text-[13px] font-medium text-inherit">退出登录</Text>
+                  </Button>
+                </View>
               </View>
             </View>
           </View>

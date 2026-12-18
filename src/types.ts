@@ -29,10 +29,13 @@ export interface VerificationItem {
   read: boolean;
 }
 
-/** A mailbox bound to Luna. Phase one supports Google (Gmail). */
+/** Mailbox channels Luna can bind. Outlook and IMAP are reserved adapters. */
+export type MailProvider = "google" | "forwarding" | "outlook" | "imap";
+
+/** A mailbox bound to Luna. */
 export interface EmailAccount {
   id: string;
-  provider: "google";
+  provider: MailProvider;
   email: string;
   /** "active": syncing; "error": needs re-authorization; "paused": user paused it. */
   status: "active" | "error" | "paused";
@@ -40,39 +43,13 @@ export interface EmailAccount {
   connectedAt: number;
 }
 
-/** The signed-in Luna user (from GitHub OAuth). */
+/** The signed-in Luna user (email verification-code account). */
 export interface User {
   id: string;
   /** Display name. */
   name: string;
-  /** GitHub login handle. */
+  /** Login handle (email local part). */
   login: string;
   email: string | null;
   avatarUrl: string | null;
-}
-
-/** A row of `verification_items` as Supabase returns it. */
-export interface VerificationRow {
-  id: string;
-  kind: VerificationKind;
-  sender_name: string;
-  sender_address: string;
-  code: string | null;
-  link: string | null;
-  subject: string;
-  snippet: string;
-  channel: VerificationChannel;
-  account_email: string | null;
-  received_at: string;
-  read: boolean;
-}
-
-/** A row of `email_accounts` as Supabase returns it. */
-export interface EmailAccountRow {
-  id: string;
-  provider: "google";
-  email: string;
-  status: "active" | "error" | "paused";
-  last_synced_at: string | null;
-  connected_at: string;
 }

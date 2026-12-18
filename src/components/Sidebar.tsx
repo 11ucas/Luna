@@ -37,7 +37,7 @@ function UserFooter() {
       <Avatar name={user()?.name ?? "?"} size="sm" tone="brand" />
       <View class="flex-1 min-w-0">
         <Text class="text-[13px] font-medium text-sidebar-foreground truncate">{user()?.name ?? ""}</Text>
-        <Text class="text-[11px] text-muted-foreground truncate">@{user()?.login ?? ""}</Text>
+        <Text class="text-[11px] text-muted-foreground truncate">{user()?.email ?? ""}</Text>
       </View>
       <IconButton icon="log-out" label="退出登录" tooltip="退出登录" size="iconSm" iconSize={15} onPress={() => signOut()} />
     </View>

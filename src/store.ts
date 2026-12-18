@@ -1,28 +1,31 @@
-import { batch, computed, signal } from "nsh";
+import { batch, computed, host, signal } from "nsh";
 import { Clipboard, Notifications, openUrl, platform, Storage, UrlScheme } from "nsh";
-import { LUNA_SCHEME, SUPABASE_CONFIGURED } from "./config";
+import { API_BASE_URL, API_CONFIGURED, LUNA_SCHEME } from "./config";
 import type { EmailAccount, User, VerificationItem } from "./types";
-import { demoAccount, demoSeedMessages, demoTestItem, DEMO_USER, nextDemoItem } from "./services/demo";
+import { demoAccount, demoForwardingAccount, demoSeedMessages, demoTestItem, DEMO_USER, nextDemoItem } from "./services/demo";
 import {
   ApiError,
+  createForwardingAccount,
+  deleteEmailAccount,
+  fetchEmailAccounts,
+  fetchVerificationItems,
+  googleOAuthStart,
+  markItemRead,
+  pollSupabaseLogin,
+  startSupabaseLogin,
+  syncAccountsNow,
+} from "./services/api";
+import {
   authorizeUrl,
   createCodeChallenge,
   createCodeVerifier,
   createState,
-  deleteEmailAccount,
-  exchangeCode,
-  fetchEmailAccounts,
-  fetchVerificationItems,
-  gmailOAuthStart,
-  mapUser,
-  mapVerificationRow,
-  markItemRead,
   refreshSession,
   signOutRemote,
-  syncGmailNow,
-  type SupabaseSession,
-} from "./services/supabase";
-import { subscribeToVerificationInserts, type RealtimeStatus } from "./services/realtime";
+  toLiveSession,
+  type LiveSession,
+} from "./services/supabase-auth";
+import { subscribeToVerificationItems, type RealtimeStatus } from "./services/realtime";
 
 export type NavKey = "inbox" | "accounts" | "settings";
 export type FilterKey = "all" | "code" | "link";
@@ -55,8 +58,7 @@ export interface CapsuleState {
 
 const SETTINGS_KEY = "luna.settings.v1";
 const DEMO_KEY = "luna.demo.v1";
-const SESSION_KEY = "luna.session.v1";
-const PKCE_KEY = "luna.pkce.v1";
+const SESSION_KEY = "luna.session.v3";
 
 /** How long a capsule stays on screen before dismissing itself. */
 export const CAPSULE_DURATION_MS = 8_000;
@@ -65,8 +67,8 @@ const COPIED_DURATION_MS = 1_600;
 /** How long a row stays highlighted after its notification was pressed. */
 const HIGHLIGHT_DURATION_MS = 4_500;
 
-/** Demo mode runs when no Supabase project is configured. */
-export const isDemo = !SUPABASE_CONFIGURED;
+/** Demo mode runs when no API origin is configured or the host asks for it. */
+export const isDemo = !API_CONFIGURED || host.params["demo"] === true || host.params["demo"] === "1";
 /** True on macOS, Windows, Linux and desktop web: the capsule is used there. */
 export const isDesktop = platform.desktop;
 
@@ -75,6 +77,7 @@ export const isDesktop = platform.desktop;
 // ---------------------------------------------------------------------------
 
 const sessionSig = signal<SessionState>({ status: "restoring", user: null, error: null });
+const forwardingBusySig = signal(false);
 const itemsSig = signal<VerificationItem[]>([]);
 const accountsSig = signal<EmailAccount[]>([]);
 const inboxSig = signal<{ loading: boolean; error: string | null }>({ loading: false, error: null });
@@ -100,13 +103,16 @@ let capsuleActionTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 let highlightTimer: ReturnType<typeof setTimeout> | null = null;
-let signInTimer: ReturnType<typeof setTimeout> | null = null;
 let bindTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let signInPollTimer: ReturnType<typeof setTimeout> | null = null;
+let bindPollTimer: ReturnType<typeof setTimeout> | null = null;
+let signInAttempt = 0;
+let bindAttempt = 0;
 let clockTimer: ReturnType<typeof setInterval> | null = null;
 let stopRealtime: (() => void) | null = null;
 let toastSeq = 0;
-let currentSession: SupabaseSession | null = null;
+let currentSession: LiveSession | null = null;
 
 // ---------------------------------------------------------------------------
 // Accessors
@@ -114,6 +120,7 @@ let currentSession: SupabaseSession | null = null;
 
 export const session = () => sessionSig();
 export const currentUser = () => sessionSig().user;
+export const forwardingBusy = () => forwardingBusySig();
 export const allItems = () => itemsSig();
 export const linkedAccounts = () => accountsSig();
 export const inboxLoading = () => inboxSig().loading || sessionSig().status === "restoring";
@@ -178,7 +185,7 @@ function persistDemo() {
   Storage.setItem(DEMO_KEY, JSON.stringify(payload)).catch(() => {});
 }
 
-async function persistSession(next: SupabaseSession | null) {
+async function persistSession(next: LiveSession | null) {
   currentSession = next;
   try {
     if (next) await Storage.setItem(SESSION_KEY, JSON.stringify(next));
@@ -237,7 +244,9 @@ function markRead(id: string) {
   itemsSig.set(itemsSig().map((item) => (item.id === id ? { ...item, read: true } : item)));
   persistDemo();
   if (!isDemo && currentSession) {
-    markItemRead(currentSession.access_token, id).catch(() => {});
+    ensureFreshSession()
+      .then((session) => markItemRead(session.accessToken, id))
+      .catch(() => {});
   }
 }
 
@@ -487,23 +496,22 @@ export async function refreshInbox(options: { silent?: boolean } = {}) {
       if (!options.silent) showToast("已是最新", "default");
     } else if (currentSession) {
       const session = await ensureFreshSession();
-      const user = session.user;
+      const token = session.accessToken;
+      if (!options.silent) {
+        try {
+          await syncAccountsNow(token);
+        } catch {
+          // The item list below still loads; manual sync errors are non-fatal.
+        }
+      }
       const [accounts, items] = await Promise.all([
-        fetchEmailAccounts(session.access_token, user.id),
-        fetchVerificationItems(session.access_token, user.id),
+        fetchEmailAccounts(token),
+        fetchVerificationItems(token),
       ]);
       batch(() => {
         accountsSig.set(accounts);
         itemsSig.set(items);
       });
-      // Pull new mail right away when there are bound accounts.
-      if (accounts.some((acc) => acc.status === "active")) {
-        syncGmailNow(session.access_token)
-          .then((result) => {
-            if (result.synced > 0) refreshInbox({ silent: true });
-          })
-          .catch(() => {});
-      }
       if (!options.silent) showToast("已是最新", "default");
     }
     inboxSig.set({ loading: false, error: null });
@@ -536,61 +544,84 @@ export function simulateIncoming() {
 // Auth: sign in / out
 // ---------------------------------------------------------------------------
 
-function authRedirectUrl(): string {
-  if (platform.os === "web") {
-    const current = UrlScheme.url();
-    try {
-      const origin = new URL(current ?? "https://localhost/").origin;
-      return `${origin}/`;
-    } catch {
-      return "https://localhost/";
-    }
-  }
-  return `${LUNA_SCHEME}://auth/callback`;
-}
-
 function emailRedirectUrl(): string {
-  if (platform.os === "web") return authRedirectUrl();
-  return `${LUNA_SCHEME}://email/callback`;
+  // The Gmail OAuth callback is handled by the Worker, which shows a success
+  // page; the app polls /api/accounts while binding is pending.
+  return `${API_BASE_URL}/api/oauth/google/callback`;
 }
 
-/** Starts the GitHub OAuth flow (or simulates it in demo mode). */
-export async function signInWithGitHub() {
+function stopSignInPolling() {
+  if (signInPollTimer !== null) {
+    clearTimeout(signInPollTimer);
+    signInPollTimer = null;
+  }
+  signInAttempt += 1;
+}
+
+/** Starts Supabase Google OAuth login / registration (or simulates it in demo mode). */
+export async function startGoogleSignIn() {
   if (sessionSig().status === "signingIn" || sessionSig().status === "signedIn") return;
+  stopSignInPolling();
   sessionSig.set({ status: "signingIn", user: null, error: null });
 
   if (isDemo) {
-    if (signInTimer !== null) clearTimeout(signInTimer);
-    signInTimer = setTimeout(() => {
-      signInTimer = null;
-      finishDemoSignIn();
-    }, 1_100);
+    await delay(900);
+    if (sessionSig().status !== "signingIn") return;
+    finishDemoSignIn();
     return;
   }
-
+  const attempt = signInAttempt;
   try {
     const verifier = createCodeVerifier();
     const challenge = await createCodeChallenge(verifier);
-    const state = createState();
-    await Storage.setItem(PKCE_KEY, JSON.stringify({ verifier, state }));
-    const url = authorizeUrl({ provider: "github", redirectTo: authRedirectUrl(), codeChallenge: challenge, state });
+    const handle = createState();
+    await startSupabaseLogin(handle, verifier);
+    const redirectTo = `${API_BASE_URL}/api/auth/supabase/callback?h=${encodeURIComponent(handle)}`;
+    const url = authorizeUrl({ provider: "google", redirectTo, codeChallenge: challenge, state: handle });
     const { opened } = await openUrl(url);
     if (!opened) {
       sessionSig.set({ status: "signedOut", user: null, error: "无法打开浏览器，请检查系统默认浏览器设置" });
+      return;
     }
+    pollSignIn(handle, attempt, Date.now());
   } catch (error) {
     sessionSig.set({ status: "signedOut", user: null, error: errorMessage(error) });
   }
 }
 
+function pollSignIn(handle: string, attempt: number, startedAt: number) {
+  if (attempt !== signInAttempt || sessionSig().status !== "signingIn") return;
+  signInPollTimer = setTimeout(async () => {
+    signInPollTimer = null;
+    if (attempt !== signInAttempt || sessionSig().status !== "signingIn") return;
+    if (Date.now() - startedAt > 10 * 60_000) {
+      sessionSig.set({ status: "signedOut", user: null, error: "登录已超时，请重试" });
+      return;
+    }
+    try {
+      const result = await pollSupabaseLogin(handle);
+      if (attempt !== signInAttempt || sessionSig().status !== "signingIn") return;
+      if (result.status === "ready") {
+        const session = toLiveSession(result.session);
+        await persistSession(session);
+        await completeSignIn(session);
+        return;
+      }
+      if (result.status === "error") {
+        sessionSig.set({ status: "signedOut", user: null, error: `登录未完成：${result.error}` });
+        return;
+      }
+    } catch {
+      // Network hiccup while polling: keep trying until the timeout.
+    }
+    pollSignIn(handle, attempt, startedAt);
+  }, 1000);
+}
+
 /** Cancels a sign-in that is waiting for the browser. */
 export function cancelSignIn() {
   if (sessionSig().status !== "signingIn") return;
-  if (signInTimer !== null) {
-    clearTimeout(signInTimer);
-    signInTimer = null;
-  }
-  Storage.removeItem(PKCE_KEY).catch(() => {});
+  stopSignInPolling();
   sessionSig.set({ status: "signedOut", user: null, error: null });
 }
 
@@ -604,29 +635,61 @@ function finishDemoSignIn() {
   showToast("已登录，欢迎回来", "success");
 }
 
-async function completeSignIn(session: SupabaseSession) {
+async function completeSignIn(session: LiveSession) {
   await persistSession(session);
   batch(() => {
-    sessionSig.set({ status: "signedIn", user: mapUser(session.user), error: null });
+    sessionSig.set({ status: "signedIn", user: session.user, error: null });
     navSig.set("inbox");
     inboxSig.set({ loading: true, error: null });
   });
-  startRealtime(session);
+  startRealtime();
   await refreshInbox({ silent: true });
+  syncAccountsNow(session.accessToken)
+    .then((result) => {
+      if (result.synced > 0) refreshInbox({ silent: true });
+    })
+    .catch(() => {});
   showToast("已登录，欢迎回来", "success");
 }
 
-function startRealtime(session: SupabaseSession) {
+function startRealtime() {
   stopRealtime?.();
-  stopRealtime = subscribeToVerificationInserts({
-    token: session.access_token,
-    userId: session.user.id,
+  stopRealtime = subscribeToVerificationItems({
+    getToken: async () => {
+      try {
+        return (await ensureFreshSession()).accessToken;
+      } catch {
+        return null;
+      }
+    },
     onStatus: (status) => realtimeSig.set(status),
-    onInsert: (row) => {
-      const item = mapVerificationRow(row);
-      ingestItem(item, true);
+    onItem: (item) => ingestItem(item, true),
+    onPoll: () => {
+      if (sessionSig().status === "signedIn") refreshInbox({ silent: true });
     },
   });
+}
+
+/** Returns a session with a non-expired Supabase access token, refreshing it when needed. */
+async function ensureFreshSession(): Promise<LiveSession> {
+  if (!currentSession) throw new Error("尚未登录");
+  if (currentSession.expiresAt * 1000 > Date.now() + 30_000) return currentSession;
+  try {
+    const response = await refreshSession(currentSession.refreshToken);
+    const next = toLiveSession(response);
+    await persistSession(next);
+    if (sessionSig().status === "signedIn" && sessionSig().user) {
+      sessionSig.set({ ...sessionSig(), user: next.user });
+    }
+    return next;
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 0) {
+      await persistSession(null);
+      stopRealtimeConnection();
+      sessionSig.set({ status: "signedOut", user: null, error: "登录已过期，请重新登录" });
+    }
+    throw error;
+  }
 }
 
 function stopRealtimeConnection() {
@@ -637,17 +700,15 @@ function stopRealtimeConnection() {
 
 /** Signs out on this device: clears the session, inbox, capsule and notifications. */
 export async function signOut() {
-  if (signInTimer !== null) {
-    clearTimeout(signInTimer);
-    signInTimer = null;
-  }
   if (bindTimer !== null) {
     clearTimeout(bindTimer);
     bindTimer = null;
   }
+  stopSignInPolling();
+  stopBindPolling();
   stopRealtimeConnection();
   dismissCapsule();
-  const token = currentSession?.access_token ?? null;
+  const token = currentSession?.accessToken ?? null;
   await persistSession(null);
   batch(() => {
     sessionSig.set({ status: "signedOut", user: null, error: null });
@@ -656,13 +717,14 @@ export async function signOut() {
     navSig.set("inbox");
     filterSig.set("all");
     bindingSig.set({ status: "idle", error: null });
+    forwardingBusySig.set(false);
     consentSig.set({ open: false, account: "" });
     confirmUnbindSig.set(null);
   });
   if (isDemo) {
     Storage.removeItem(DEMO_KEY).catch(() => {});
   } else if (token) {
-    signOutRemote(token).catch(() => {});
+    signOutRemote(token, "local").catch(() => {});
   }
   try {
     await Notifications.closeAll();
@@ -671,35 +733,129 @@ export async function signOut() {
   }
 }
 
+/** Signs out this and every other device sharing the account. */
+export async function signOutEverywhere() {
+  const token = currentSession?.accessToken ?? null;
+  if (!isDemo && token) {
+    try {
+      await signOutRemote(token, "global");
+    } catch (error) {
+      showToast(errorMessage(error), "error");
+      return;
+    }
+  }
+  await signOut();
+  showToast("已退出所有设备", "default");
+}
+
 // ---------------------------------------------------------------------------
 // Gmail binding
 // ---------------------------------------------------------------------------
 
+function stopBindPolling() {
+  if (bindPollTimer !== null) {
+    clearTimeout(bindPollTimer);
+    bindPollTimer = null;
+  }
+  bindAttempt += 1;
+}
+
 /** Starts binding a Google mailbox: a consent dialog in demo mode, Google OAuth in live mode. */
 export async function startBindGoogle() {
   if (bindingSig().status === "pending") return;
-  bindingSig.set({ status: "pending", error: null });
-
   if (isDemo) {
     bindingSig.set({ status: "idle", error: null });
     consentSig.set({ open: true, account: "alex.chen@gmail.com" });
     return;
   }
 
+  stopBindPolling();
+  bindingSig.set({ status: "pending", error: null });
+  const attempt = bindAttempt;
+  const before = new Map(accountsSig().map((account) => [account.id, account.status]));
   if (!currentSession) {
     bindingSig.set({ status: "idle", error: "请先登录" });
     return;
   }
   try {
     const session = await ensureFreshSession();
-    const { url } = await gmailOAuthStart(session.access_token, emailRedirectUrl());
+    const { url } = await googleOAuthStart(session.accessToken, emailRedirectUrl());
     const { opened } = await openUrl(url);
     if (!opened) {
       bindingSig.set({ status: "idle", error: "无法打开浏览器，请检查系统默认浏览器设置" });
+      return;
     }
+    pollGoogleBinding(attempt, before, Date.now());
   } catch (error) {
     bindingSig.set({ status: "idle", error: errorMessage(error) });
   }
+}
+
+function pollGoogleBinding(attempt: number, before: Map<string, string>, startedAt: number) {
+  if (attempt !== bindAttempt || bindingSig().status !== "pending") return;
+  bindPollTimer = setTimeout(async () => {
+    bindPollTimer = null;
+    if (attempt !== bindAttempt || bindingSig().status !== "pending") return;
+    if (Date.now() - startedAt > 5 * 60_000) {
+      bindingSig.set({ status: "idle", error: "绑定超时，请重试" });
+      return;
+    }
+    try {
+      const session = await ensureFreshSession();
+      const accounts = await fetchEmailAccounts(session.accessToken);
+      if (attempt !== bindAttempt || bindingSig().status !== "pending") return;
+      const changed = accounts.some((account) => {
+        const previous = before.get(account.id);
+        return previous === undefined || (previous !== "active" && account.status === "active");
+      });
+      if (changed) {
+        batch(() => {
+          accountsSig.set(accounts);
+          bindingSig.set({ status: "idle", error: null });
+          inboxSig.set({ loading: false, error: null });
+        });
+        await refreshInbox({ silent: true });
+        showToast("Google 邮箱已绑定", "success");
+        return;
+      }
+    } catch {
+      // Keep polling; transient network errors are retried until timeout.
+    }
+    pollGoogleBinding(attempt, before, startedAt);
+  }, 1500);
+}
+
+/** Creates a Cloudflare forwarding address for QQ / 163 / Outlook and other mailboxes. */
+export async function startBindForwarding() {
+  if (forwardingBusySig()) return;
+  forwardingBusySig.set(true);
+  try {
+    if (isDemo) {
+      await delay(380);
+      const account = demoForwardingAccount(Date.now());
+      accountsSig.set([...accountsSig().filter((acc) => acc.id !== account.id), account]);
+      persistDemo();
+    } else {
+      const session = await ensureFreshSession();
+      const account = await createForwardingAccount(session.accessToken);
+      accountsSig.set([...accountsSig(), account]);
+    }
+    showToast("已生成转发地址", "success");
+  } catch (error) {
+    showToast(errorMessage(error), "error");
+  } finally {
+    forwardingBusySig.set(false);
+  }
+}
+
+/** Copies a forwarding address so the user can paste it into their mail provider. */
+export async function copyForwardingAddress(account: EmailAccount) {
+  try {
+    await Clipboard.writeText(account.email);
+  } catch {
+    // Some platforms do not confirm clipboard writes.
+  }
+  showToast("已复制转发地址", "success");
 }
 
 export function cancelDemoConsent() {
@@ -730,6 +886,7 @@ export function confirmDemoBind() {
 }
 
 export function cancelBinding() {
+  stopBindPolling();
   bindingSig.set({ status: "idle", error: null });
 }
 
@@ -757,7 +914,7 @@ export async function confirmUnbind() {
       persistDemo();
     } else {
       const session = await ensureFreshSession();
-      await deleteEmailAccount(session.access_token, account.id);
+      await deleteEmailAccount(session.accessToken, account.id);
       await refreshInbox({ silent: true });
     }
     showToast(`已解除绑定 ${account.email}`, "default");
@@ -781,31 +938,6 @@ async function handleDeepLink(url: string) {
   const host = parsed.hostname.toLowerCase();
   const params = parsed.searchParams;
 
-  if (host === "auth") {
-    if (sessionSig().status !== "signingIn") return;
-    const error = params.get("error_description") || params.get("error");
-    if (error) {
-      sessionSig.set({ status: "signedOut", user: null, error: "登录未完成：" + error });
-      return;
-    }
-    const code = params.get("code");
-    if (!code) return;
-    try {
-      const raw = await Storage.getItem(PKCE_KEY);
-      const saved = raw ? (JSON.parse(raw) as { verifier: string; state: string }) : null;
-      const state = params.get("state");
-      if (!saved || (state && state !== saved.state)) {
-        throw new Error("登录会话已失效，请重试");
-      }
-      const session = await exchangeCode(code, saved.verifier);
-      await Storage.removeItem(PKCE_KEY);
-      await completeSignIn(session);
-    } catch (err) {
-      sessionSig.set({ status: "signedOut", user: null, error: errorMessage(err) });
-    }
-    return;
-  }
-
   if (host === "email") {
     const status = params.get("status");
     const error = params.get("error");
@@ -827,23 +959,6 @@ async function handleDeepLink(url: string) {
 // ---------------------------------------------------------------------------
 // Session restore
 // ---------------------------------------------------------------------------
-
-async function ensureFreshSession(): Promise<SupabaseSession> {
-  if (!currentSession) throw new Error("尚未登录");
-  if (currentSession.expires_at * 1000 > Date.now() + 30_000) return currentSession;
-  try {
-    const refreshed = await refreshSession(currentSession.refresh_token);
-    await persistSession(refreshed);
-    if (sessionSig().user) {
-      sessionSig.set({ ...sessionSig(), user: mapUser(refreshed.user) });
-    }
-    return refreshed;
-  } catch (error) {
-    await persistSession(null);
-    sessionSig.set({ status: "signedOut", user: null, error: "登录已过期，请重新登录" });
-    throw error;
-  }
-}
 
 async function restoreDemo() {
   try {
@@ -869,20 +984,28 @@ async function restoreDemo() {
 async function restoreLive() {
   try {
     const raw = await Storage.getItem(SESSION_KEY);
-    const saved = raw ? (JSON.parse(raw) as SupabaseSession) : null;
-    if (!saved) {
+    const saved = raw ? (JSON.parse(raw) as LiveSession) : null;
+    if (!saved?.accessToken || !saved?.refreshToken) {
       sessionSig.set({ status: "signedOut", user: null, error: null });
       return;
     }
     currentSession = saved;
     const fresh = await ensureFreshSession();
-    sessionSig.set({ status: "signedIn", user: mapUser(fresh.user), error: null });
-    startRealtime(fresh);
+    sessionSig.set({ status: "signedIn", user: fresh.user, error: null });
+    startRealtime();
     await refreshInbox({ silent: true });
-  } catch {
-    // ensureFreshSession already moved the session to signedOut on auth errors.
+    syncAccountsNow(fresh.accessToken)
+      .then((result) => {
+        if (result.synced > 0) refreshInbox({ silent: true });
+      })
+      .catch(() => {});
+  } catch (error) {
     if (sessionSig().status === "restoring") {
-      sessionSig.set({ status: "signedOut", user: null, error: null });
+      sessionSig.set({
+        status: "signedOut",
+        user: null,
+        error: error instanceof ApiError && error.status === 0 ? "无法连接登录服务，请稍后重试" : null,
+      });
     }
   }
 }
@@ -904,6 +1027,15 @@ export async function bootstrap() {
   UrlScheme.on("open", ({ url }) => {
     handleDeepLink(url);
   });
+
+  try {
+    const initialUrl = UrlScheme.url();
+    if (initialUrl && initialUrl.startsWith(`${LUNA_SCHEME}:`)) {
+      await handleDeepLink(initialUrl);
+    }
+  } catch {
+    // No initial URL on this host.
+  }
 
   try {
     const rawSettings = await Storage.getItem(SETTINGS_KEY);
@@ -929,16 +1061,18 @@ export function shutdown() {
   if (toastTimer !== null) clearTimeout(toastTimer);
   if (copiedTimer !== null) clearTimeout(copiedTimer);
   if (highlightTimer !== null) clearTimeout(highlightTimer);
-  if (signInTimer !== null) clearTimeout(signInTimer);
   if (bindTimer !== null) clearTimeout(bindTimer);
   if (refreshTimer !== null) clearTimeout(refreshTimer);
+  if (signInPollTimer !== null) clearTimeout(signInPollTimer);
+  if (bindPollTimer !== null) clearTimeout(bindPollTimer);
   clockTimer = null;
   capsuleTimer = null;
   toastTimer = null;
   copiedTimer = null;
   highlightTimer = null;
-  signInTimer = null;
   bindTimer = null;
   refreshTimer = null;
+  signInPollTimer = null;
+  bindPollTimer = null;
   stopRealtimeConnection();
 }

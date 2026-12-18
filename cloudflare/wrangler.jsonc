@@ -1,0 +1,40 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "luna-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "routes": [
+    { "pattern": "luna.mysonar.app", "custom_domain": true }
+  ],
+  "vars": {
+    "API_ORIGIN": "https://luna.mysonar.app",
+    "MAIL_DOMAIN": "mysonar.app",
+    "MAIL_FROM": "login@luna.mysonar.app",
+    "SESSION_TTL_DAYS": "90",
+    "ALLOWED_WEB_ORIGINS": "",
+    "SUPABASE_URL": "https://ucczflzlfrmozqfgehej.supabase.co",
+    "SUPABASE_ANON_KEY": "sb_publishable_7flNqKzYmJE5o9bDlLue1w_mVsnEeON"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "luna-db",
+      "database_id": "29aa5d59-1815-4434-a12c-4696e26a9621",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER_HUB", "class_name": "UserHub" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["UserHub"] }
+  ],
+  "send_email": [
+    { "name": "EMAIL" }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
+}

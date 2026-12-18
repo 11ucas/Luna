@@ -1,5 +1,5 @@
 {
   "extends": "./.nsh/tsconfig.json",
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["supabase/functions/**", ".nsh/out/**"]
+  "exclude": ["cloudflare/**", ".nsh/out/**"]
 }

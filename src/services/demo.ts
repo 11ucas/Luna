@@ -24,6 +24,18 @@ export function demoAccount(now: number): EmailAccount {
   };
 }
 
+/** A simulated Cloudflare forwarding address for demo mode. */
+export function demoForwardingAccount(now: number): EmailAccount {
+  return {
+    id: "demo-account-forwarding",
+    provider: "forwarding",
+    email: "u_demo7k4x9m2p@mysonar.app",
+    status: "active",
+    lastSyncedAt: now,
+    connectedAt: now,
+  };
+}
+
 interface DemoMessage extends RawMessage {
   id: string;
   channel: VerificationChannel;
