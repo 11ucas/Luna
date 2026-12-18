@@ -1,0 +1,15 @@
+project_id = "luna"
+
+[functions.gmail-oauth]
+verify_jwt = true
+
+[functions.sync-gmail]
+verify_jwt = true
+
+[functions.gmail-watch]
+verify_jwt = true
+
+# Gmail Pub/Sub pushes a Google OIDC token, not a Supabase JWT. The function
+# verifies the shared secret in its query string instead.
+[functions.gmail-pubsub]
+verify_jwt = false

@@ -1,0 +1,39 @@
+{
+  "name": "Luna",
+  "id": "com.luna.app",
+  "version": "1.0.0",
+  "build": 1,
+  "icon": "assets/icon.png",
+  "schemes": ["luna"],
+  "theme": "theme.json",
+  "locales": ["zh-CN"],
+  "window": {
+    "title": "Luna",
+    "defaultSize": { "width": 1080, "height": 720 },
+    "minSize": { "width": 880, "height": 580 },
+    "defaultPosition": "center",
+    "titleBar": { "style": "hidden", "height": 44 }
+  },
+  "application": {
+    "quitMode": "lastWindowClosed"
+  },
+  "statusBar": {
+    "foreground": "auto"
+  },
+  "capabilities": {
+    "network": {
+      "hosts": ["*.supabase.co", "accounts.google.com", "api.github.com"]
+    },
+    "notifications": true,
+    "clipboard": true,
+    "statusBar": true,
+    "openUrl": { "schemes": ["https", "http"] },
+    "application": true,
+    "windows": {
+      "kinds": ["normal", "popup", "panel", "dialog"],
+      "levels": ["normal", "floating", "aboveDock", "screenSaver"],
+      "overlay": true,
+      "max": 6
+    }
+  }
+}

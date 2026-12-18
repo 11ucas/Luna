@@ -1,0 +1,8 @@
+.nsh/
+.workbuddy-ai/
+target/
+node_modules/
+dist/
+.DS_Store
+.env
+.env.*
